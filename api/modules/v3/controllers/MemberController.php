@@ -29,6 +29,7 @@ use common\models\extendedmodels\ExtendedUserCredentials;
 use common\models\extendedmodels\ExtendedProfileupdatenotificationsent;
 use common\models\extendedmodels\ExtendedProfileupdatenotification;
 use common\models\extendedmodels\ExtendedMemberConnection;
+use common\models\extendedmodels\ExtendedMemberPaymentItem;
 use common\models\basemodels\Member;
 use yii\web\UnauthorizedHttpException;
 use yii\base\ActionEvent;
@@ -68,7 +69,8 @@ class MemberController extends BaseController
 							'modify-my-profile-details' => ['POST'],
 							'approve-profile-details' => ['POST'],
 							'sync-member-connections' => ['POST'],
-							'update-member-location' => ['POST']		
+							'update-member-location' => ['POST'],
+							'get-last-payments' => ['GET']
 						]
 					],
 				]
@@ -317,7 +319,42 @@ class MemberController extends BaseController
 		}
 	}
 	/**
-	 * To retrieve the details 
+	 * Last payments of the logged-in family: one line per fund paid, with the period of its latest
+	 * payment, e.g. "Monthly subscription - Feb 2027 to Apr 2027". Funds never paid are left out.
+	 * Always the caller's own family, taken from the session, never from the request.
+	 * GET v3/member/get-last-payments => data.lastPayments: string[]
+	 */
+	public function actionGetLastPayments()
+	{
+		$user = Yii::$app->user->identity;
+		$institutionId = (int) $user->institutionid;
+		try {
+			$memberId = (int) Yii::$app->db->createCommand(
+				'SELECT memberid FROM usermember WHERE userid = :userid AND institutionid = :institutionid AND usertype = :usertype'
+			)->bindValues([
+				':userid' => $user->id,
+				':institutionid' => $institutionId,
+				':usertype' => $user->usertype,
+			])->queryScalar();
+
+			$lines = [];
+			if ($memberId && Yii::$app->db->getTableSchema('member_payment_item') !== null) {
+				$person = strtoupper((string) $user->usertype) === 'S'
+					? ExtendedMemberPaymentItem::PAID_FOR_SPOUSE
+					: ExtendedMemberPaymentItem::PAID_FOR_MEMBER;
+				$lines = ExtendedMemberPaymentItem::lastPaymentLines($institutionId, $memberId, $person);
+			}
+			$data = new \stdClass();
+			$data->lastPayments = $lines;
+			return new ApiResponse(200, $data, '');
+		} catch (\Throwable $e) {
+			Yii::error('get-last-payments failed: ' . $e->getMessage(), __METHOD__);
+			return new ApiResponse(500, new \stdClass(), 'An error occurred while processing the request');
+		}
+	}
+
+	/**
+	 * To retrieve the details
 	 * of a particular member.
 	 */
 	public function actionGetContactDetailsForProfileEdit()

@@ -356,6 +356,34 @@ DELETE FROM `auth_item` WHERE `name` = '3eda000b-9a8f-42c7-b284-cac82f07534b';
 DELETE FROM `privilege` WHERE `PrivilegeID` = '3eda000b-9a8f-42c7-b284-cac82f07534b';
 ```
 
+## Mobile app: last payments (`GET v3/member/get-last-payments`)
+
+New endpoint for the app: `GET v3/member/get-last-payments` (usual `AuthToken` header, no parameters). It returns one line of text per fund the logged-in family has paid, giving the period of its latest payment. Funds never paid are left out. The login response is unchanged.
+
+```json
+{
+  "statusCode": 200,
+  "message": "",
+  "data": {
+    "lastPayments": [
+      "Monthly subscription - Feb 2027 to Apr 2027",
+      "MF - Jan 2027",
+      "Cemetery maintenance fund - Apr 2026 to Mar 2027"
+    ]
+  }
+}
+```
+
+- Always the caller's own family: the member is taken from the session (`usermember`), never from the request, so nobody can read another family's payments.
+- Each line is the fund name (as set under Payments → Fund Types), " - ", then the period of the latest payment as `Mon YYYY to Mon YYYY`. A single month is shown once (`MF - Jan 2027`).
+- **Latest** means the payment whose period ends last, so the end month is the family's "paid up to" month. If two end on the same day, the newer payment wins.
+- Lines follow the fund order of the Fund Types page. Only active funds are included.
+- The member and the spouse logins get the same family data (payments are per family). When per-person payments are added later, each also gets their own.
+- `lastPayments: []` for staff, for a family that has paid nothing, for a church with no funds set up, or if the payment tables are missing. On an unexpected error: `500`, "An error occurred while processing the request" (logged).
+- Three small indexed queries.
+
+Code: `MemberController::actionGetLastPayments()` (api/modules/v3) and `ExtendedMemberPaymentItem::lastPaymentLines()`.
+
 ## Index for fund and period lookups (after Phase 3)
 
 The dues report, the voter list check and the dues "paid up to" column read one church's lines for one fund and period, across all families. The Phase 1 index `idx_item_coverage` has `memberid` right after `institutionid`, so those queries would scan every payment line of the church as payments build up over the years. This index lets them read only the lines of that fund that end on or after the start of the period.
