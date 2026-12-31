@@ -33,6 +33,8 @@ use Yii;
  * @property string $spouse_middleName
  * @property string $spouse_lastName
  * @property string $spouse_dob
+ * @property string|null $member_expiry_date Voter-list only: member left out on/after this date
+ * @property string|null $spouse_expiry_date Voter-list only: spouse left out on/after this date
  * @property string $dom
  * @property string $spouse_mobile1
  * @property string $spouse_mobile2
@@ -140,7 +142,7 @@ class Member extends \yii\db\ActiveRecord
         return [
             [['institutionid', 'memberno', 'membershiptype', 'firstName', 'lastName'], 'required'],
             [['institutionid', 'membertitle', 'spousetitle', 'countrycode', 'areacode', 'member_mobile1_countrycode', 'spouse_mobile1_countrycode', 'membertype', 'staffdesignation', 'familyunitid', 'zone_id', 'updated_by'], 'integer'],
-            [['membersince', 'member_dob', 'spouse_dob', 'dom', 'app_reg_member', 'app_reg_spouse', 'lastupdated', 'createddate', 'location'], 'safe'],
+            [['membersince', 'member_dob', 'spouse_dob', 'member_expiry_date', 'spouse_expiry_date', 'dom', 'app_reg_member', 'app_reg_spouse', 'lastupdated', 'createddate', 'location'], 'safe'],
             [['memberno'], 'string', 'max' => 75],
             [['memberno'], 'match', 'pattern' => '/^(RM-|FM-)\d+$/', 'message' => 'Membership number must start with either RM- or FM- followed by numbers (e.g., RM-1001 or FM-1001)', 'when' => function($model) {
                 return $model->membertype != 1; // Skip validation for staff members
@@ -227,6 +229,8 @@ class Member extends \yii\db\ActiveRecord
             'spouse_middleName' => 'Spouse Middle Name',
             'spouse_lastName' => 'Spouse Last Name',
             'spouse_dob' => 'Spouse Dob',
+            'member_expiry_date' => 'Member Expiry Date',
+            'spouse_expiry_date' => 'Spouse Expiry Date',
             'dom' => 'Dom',
             'spouse_mobile1' => 'Spouse Mobile1',
             'spouse_mobile2' => 'Spouse Mobile2',

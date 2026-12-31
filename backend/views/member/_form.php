@@ -270,6 +270,9 @@ echo Html::hiddenInput(
                            <?php if ($type != 'Staff' && $formType == 'update') {?>
                             <li role="presentation"><a href="#connections" aria-controls="connections" role="tab" data-toggle="tab">Connections</a></li>
                           <?php }?>
+                           <?php if ($type != 'Staff' && $formType == 'update' && $model->memberid && Yii::$app->user->can(\backend\controllers\PaymentController::PRIV_MANAGE_PAYMENTS)) {?>
+                            <li role="presentation" class="pull-right"><a href="<?= \yii\helpers\Url::to(['/payment/member', 'id' => $model->memberid]) ?>" title="Open this family's payments">Payments &rarr;</a></li>
+                          <?php }?>
                           </ul>
                          <input type="hidden" id='formType' name='formType' value="<?= $formType ?>">
                          <input type="hidden" id='memberType' name='memberType' value="<?= $type ?>">
@@ -575,6 +578,20 @@ echo Html::hiddenInput(
                                                     <?= $form->field($model, 'confirmed')->checkbox(['id'=>'chkMemberConfirmed', 'label' => ''])->label(false) ?>
                                                 </div>
                                             </div>
+                                            <?php if ($model->hasAttribute('member_expiry_date')) { ?>
+                                            <div class="inlinerow Mtop10">
+                                                <div class="col-md-4 col-sm-5 L32">Expiry Date</div>
+                                                <div class="col-md-8 col-sm-7">
+                                                    <?= DatePicker::widget([
+                                                        'name' => 'member_expiry_date',
+                                                        'id' => 'txtMemberExpiryDate',
+                                                        'value' => $model->member_expiry_date ? date('d F Y', strtotimeNew($model->member_expiry_date)) : '',
+                                                        'pluginOptions' => ['autoclose' => true, 'format' => 'dd MM yyyy'],
+                                                    ]); ?>
+                                                    <small class="text-muted">Leave empty if not expired. Used only for voter lists.</small>
+                                                </div>
+                                            </div>
+                                            <?php } ?>
                                             <?php }?>
                                               
                                               <?php if ($type !="Staff"){?>
@@ -856,6 +873,20 @@ echo Html::hiddenInput(
                                                     <?= $form->field($model, 'confirmed_spouse')->checkbox(['id'=>'chkSpouseConfirmed', 'label' => ''])->label(false) ?>
                                                 </div>
                                             </div>
+                                            <?php if ($model->hasAttribute('spouse_expiry_date')) { ?>
+                                            <div class="inlinerow Mtop10">
+                                                <div class="col-md-4 col-sm-5 L32">Spouse Expiry Date</div>
+                                                <div class="col-md-8 col-sm-7">
+                                                    <?= DatePicker::widget([
+                                                        'name' => 'spouse_expiry_date',
+                                                        'id' => 'txtSpouseExpiryDate',
+                                                        'value' => $model->spouse_expiry_date ? date('d F Y', strtotimeNew($model->spouse_expiry_date)) : '',
+                                                        'pluginOptions' => ['autoclose' => true, 'format' => 'dd MM yyyy'],
+                                                    ]); ?>
+                                                    <small class="text-muted">Leave empty if not expired. Used only for voter lists.</small>
+                                                </div>
+                                            </div>
+                                            <?php } ?>
                                             
                                             <div class="inlinerow Mtop10">
                                                 <div class="col-md-4 col-sm-5 L32">Head of Family</div>
