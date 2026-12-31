@@ -50,6 +50,7 @@ use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use PhpOffice\PhpSpreadsheet\Shared\Date;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 
 /**
  * MemberController implements the CRUD actions for ExtendedMember model.
@@ -3492,6 +3493,35 @@ class MemberController extends BaseController
 			$spouseDob   = isset($postDetails['spouse_dob']) ? $this->sqlDateConversion($postDetails['spouse_dob']) : null;
 			$dom         = isset($postDetails['dom']) ? $this->sqlDateConversion($postDetails['dom']) : null;
 
+			// The date picker blocks future dates, but a post can be edited, so check here too
+			$endOfToday = strtotime('tomorrow') - 1;
+			if (!empty($memberDob) && strtotimeNew($memberDob) > $endOfToday) {
+				return ['status' => false, 'msg' => "Member date of birth can't be in the future"];
+			}
+			if (!empty($spouseDob) && strtotimeNew($spouseDob) > $endOfToday) {
+				return ['status' => false, 'msg' => "Spouse date of birth can't be in the future"];
+			}
+
+			// Expiry dates (members only, used only by voter lists). Changed only when the form sent the field.
+			$expiryDates = [];
+			if ($memberType != 'staff') {
+				foreach (['member_expiry_date' => 'Member', 'spouse_expiry_date' => 'Spouse'] as $expiryField => $expiryWho) {
+					if (!array_key_exists($expiryField, $postDetails)) {
+						continue;
+					}
+					$expiryRaw = trim((string) $postDetails[$expiryField]);
+					if ($expiryRaw === '') {
+						$expiryDates[$expiryField] = null;
+						continue;
+					}
+					$expiryDate = \common\models\extendedmodels\ExtendedMemberPayment::parseDate($expiryRaw);
+					if (!$expiryDate) {
+						return ['status' => false, 'msg' => $expiryWho . ' expiry date is not a valid date'];
+					}
+					$expiryDates[$expiryField] = $expiryDate->format('Y-m-d');
+				}
+			}
+
 			$spouseMobleNo = isset($postDetails['ExtendedMember']['spouse_mobile1']) ? trim($postDetails['ExtendedMember']['spouse_mobile1']) : null;
 			$spouseEmail   = isset($postDetails['ExtendedMember']['spouse_email']) ? trim($postDetails['ExtendedMember']['spouse_email']) : null;
 			$mobileNo      = isset($postDetails['ExtendedMember']['member_mobile1']) ? trim($postDetails['ExtendedMember']['member_mobile1']) : null;;
@@ -3563,6 +3593,11 @@ class MemberController extends BaseController
 				$memberUserCredentialId   = 	$this->addUserCredential($currrentInstitutionId, $email, 'remember', 'M', $mobileNo);
 				if (!$memberUserCredentialId) {
 					return ['status' => false, 'msg' => "Unable to save member details"];
+				}
+			}
+			foreach ($expiryDates as $expiryField => $expiryValue) {
+				if ($memberModel->hasAttribute($expiryField)) { // column added by the payments phase 2 SQL
+					$memberModel->$expiryField = $expiryValue;
 				}
 			}
 			$member = $this->addMember($postDetails['ExtendedMember'], $memberModel, $membersince, $memberDob, $spouseDob, $dom, $memberImages, $spouseImages, $memberType, $member_role, $familyImages);
@@ -4324,6 +4359,162 @@ class MemberController extends BaseController
 		}
 		return $dependantIds;
 	}
+	/**
+	 * General members export: adds the columns that are not part of the base layout, all in one pass:
+	 * Sub Reg No after Membership Number (A), Member/Spouse Expiry Date after Member/Spouse Confirmed
+	 * (J, Q) and "<fund> Paid Up To" per active fund after Zone (V). Expiry and paid-up-to columns are
+	 * skipped quietly if the payments phase 1/2 SQL has not been run yet.
+	 *
+	 * @param array $familyRowRanges [first row, row count, member] per family
+	 * @param array $subRegNos       row => sub registration number (empty when dependants are not exported)
+	 */
+	private function addExtraExportColumns($sheet, array $familyRowRanges, array $subRegNos, int $institutionId, int $lastRow): void
+	{
+		$funds = [];
+		$paidUpTo = [];
+		if (Yii::$app->db->getTableSchema('fund_type') !== null) {
+			$funds = \common\models\extendedmodels\ExtendedFundType::forInstitution($institutionId);
+			$paidUpTo = \common\models\extendedmodels\ExtendedMemberPaymentItem::paidUpToMap($institutionId); // one query for the church
+		}
+		$hasExpiry = (new ExtendedMember())->hasAttribute('member_expiry_date');
+
+		// Keys are letters of the base layout: the new columns go in before them
+		$inserts = [];
+		if ($subRegNos) {
+			$inserts['B'] = 1;
+		}
+		if ($hasExpiry) {
+			$inserts['K'] = 1;
+			$inserts['R'] = 1;
+		}
+		if ($funds) {
+			$inserts['W'] = count($funds);
+		}
+		if (!$inserts || $lastRow < 1) {
+			return;
+		}
+		$at = $this->insertColumnsInOnePass($sheet, $inserts, $lastRow);
+
+		$border = ['borders' => ['allBorders' => [
+			'borderStyle' => \PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN,
+			'color' => ['argb' => 'FF808080'],
+		]]];
+		$finish = function (string $col, string $header, ?string $format = null) use ($sheet, $lastRow, $border) {
+			$sheet->setCellValue($col . '1', $header);
+			if ($format !== null && $lastRow > 1) {
+				$sheet->getStyle($col . '2:' . $col . $lastRow)->getNumberFormat()->setFormatCode($format);
+			}
+			$sheet->getStyle($col . '1:' . $col . $lastRow)->applyFromArray($border);
+			$sheet->getColumnDimension($col)->setWidth(20);
+		};
+		// $value: Y-m-d or empty, one per family, written on every row of that family
+		$writeDates = function (string $col, string $header, callable $value, string $format) use ($sheet, $familyRowRanges, $finish) {
+			foreach ($familyRowRanges as [$start, $count, $member]) {
+				$date = $value($member);
+				$time = !empty($date) ? strtotime($date) : false;
+				if ($time) {
+					$excelDate = Date::PHPToExcel($time);
+					for ($r = $start; $r < $start + $count; $r++) {
+						$sheet->setCellValue($col . $r, $excelDate);
+					}
+				}
+			}
+			$finish($col, $header, $format);
+		};
+
+		if ($subRegNos) {
+			foreach ($subRegNos as $rowId => $subRegNo) {
+				$sheet->setCellValueExplicit($at['B'] . $rowId, (string) $subRegNo, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+			}
+			$finish($at['B'], 'Sub Reg No');
+		}
+		if ($hasExpiry) {
+			$writeDates($at['K'], 'Member Expiry Date', function ($member) { return $member->member_expiry_date; }, 'DD-MMM-YYYY');
+			$writeDates($at['R'], 'Spouse Expiry Date', function ($member) { return $member->spouse_expiry_date; }, 'DD-MMM-YYYY');
+		}
+		if ($funds) {
+			$col = $at['W'];
+			foreach ($funds as $fund) {
+				$fundId = (int) $fund->id;
+				$writeDates($col, $fund->code . ' Paid Up To', function ($member) use ($paidUpTo, $fundId) {
+					return $paidUpTo[(int) $member->memberid][$fundId] ?? null;
+				}, 'MMM YYYY');
+				$col++;
+			}
+		}
+	}
+
+	/**
+	 * Inserts empty columns in a single pass over the cells. $inserts maps a column letter of the
+	 * sheet as it is now to how many columns go in before it. Each new cell takes the style of the
+	 * cell on its left, as insertNewColumnBefore() does. Only values, styles and column widths move:
+	 * the members export has no formulas, merged cells, links or images. insertNewColumnBefore()
+	 * rewrites the whole sheet on every call (about 1.5 s per call per 1,000 rows); this does it once.
+	 *
+	 * @return array old letter => letter of the first new column inserted before it
+	 */
+	private function insertColumnsInOnePass($sheet, array $inserts, int $lastRow): array
+	{
+		$points = [];
+		foreach ($inserts as $letter => $count) {
+			if ($count > 0) {
+				$points[Coordinate::columnIndexFromString($letter)] = (int) $count;
+			}
+		}
+		if (!$points) {
+			return [];
+		}
+		ksort($points);
+		// How far a column moves: new columns inserted before it (inclusive: also those inserted at its own position)
+		$shiftOf = function (int $col, bool $inclusive) use ($points): int {
+			$shift = 0;
+			foreach ($points as $point => $count) {
+				if ($inclusive ? $point > $col : $point >= $col) {
+					break;
+				}
+				$shift += $count;
+			}
+			return $shift;
+		};
+		$firstPoint = array_key_first($points);
+		$lastCol = Coordinate::columnIndexFromString($sheet->getHighestColumn());
+		$cells = $sheet->getCellCollection();
+
+		// Right to left, so a cell never lands on one that has not moved yet
+		for ($c = $lastCol; $c >= $firstPoint; $c--) {
+			$from = Coordinate::stringFromColumnIndex($c);
+			$to = Coordinate::stringFromColumnIndex($c + $shiftOf($c, true));
+			$sheet->getColumnDimension($to)->setWidth($sheet->getColumnDimension($from)->getWidth());
+			for ($r = 1; $r <= $lastRow; $r++) {
+				if (!$cells->has($from . $r)) {
+					continue;
+				}
+				$cell = $cells->get($from . $r);
+				$value = $cell->getValue();
+				$type = $cell->getDataType();
+				$xf = $cell->getXfIndex();
+				$cells->delete($from . $r);
+				$sheet->getCell($to . $r)->setValueExplicit($value, $type)->setXfIndex($xf);
+			}
+		}
+
+		$at = [];
+		foreach ($points as $point => $count) {
+			$first = $point + $shiftOf($point, false);
+			$left = $first > 1 ? Coordinate::stringFromColumnIndex($first - 1) : null;
+			for ($k = 0; $k < $count; $k++) {
+				$col = Coordinate::stringFromColumnIndex($first + $k);
+				$sheet->getColumnDimension($col)->setWidth(-1);
+				for ($r = 1; $r <= $lastRow; $r++) {
+					$xf = $left !== null && $cells->has($left . $r) ? $cells->get($left . $r)->getXfIndex() : 0;
+					$sheet->getCell($col . $r)->setXfIndex($xf);
+				}
+			}
+			$at[Coordinate::stringFromColumnIndex($point)] = Coordinate::stringFromColumnIndex($first);
+		}
+		return $at;
+	}
+
 	/*
     * to conver the date into sql formate
     */
@@ -6239,7 +6430,10 @@ class MemberController extends BaseController
 		}
 
 		$row = 2;
-		$mergeLastColumn = $includeDependants ? 'V' : 'V';
+		$mergeLastColumn = 'V'; // last family-level column (repeated on each dependant row)
+		$subRegNos = []; // row => sub registration number (general export with dependants)
+		$familyRowRanges = []; // [first row, row count, member] per family (general export)
+		$isGeneralExport = false;
 		
 		// Helper function to check if birthday matches filter
 		$matchesBirthday = function($dob) use ($birthdayMonth, $birthdayDateFrom, $birthdayDateTo) {
@@ -6786,8 +6980,9 @@ class MemberController extends BaseController
 				$row++;
 			}
 		} else {
-			// GENERAL EXPORT: Original functionality with merged cells
+			// GENERAL EXPORT: one row per family (or per dependant), family details repeated
 			$lastColumn = $includeDependants ? 'AN' : 'X';
+			$isGeneralExport = true;
 			
 			foreach ($members as $member) {
 				// Get HOF mobile number
@@ -7007,28 +7202,42 @@ class MemberController extends BaseController
 			$i++;
 		}
 
-		if ($i) {
-			foreach (range('A', $mergeLastColumn) as $columnID) {
-				$sheet->mergeCells($columnID . $row . ':' . $columnID . ($row + $i - 1));
+		$sheet->setCellValue('AM' . $row, $lastUpdatedDate)
+			->setCellValue('AN' . $row, $updateUser);
+
+		// No merged cells: repeat the family-level columns on every dependant row
+		// so the sheet can be sorted/filtered (e.g. zone-wise) without breaking families apart.
+		$familyColumns = array_merge(range('A', $mergeLastColumn), ['AM', 'AN']);
+		if ($i > 1) {
+			// Read values/formats first: getStyle() returns a shared supervisor whose target cell
+			// changes on every call, so reading and writing in one expression hits the wrong cell.
+			$familyValues = [];
+			$familyFormats = [];
+			foreach ($familyColumns as $columnID) {
+				$familyValues[$columnID] = $sheet->getCell($columnID . $row)->getValue();
+				$familyFormats[$columnID] = $sheet->getStyle($columnID . $row)->getNumberFormat()->getFormatCode();
+			}
+			for ($r = $row + 1; $r < $row + $i; $r++) {
+				foreach ($familyColumns as $columnID) {
+					$sheet->setCellValue($columnID . $r, $familyValues[$columnID]);
+					$sheet->getStyle($columnID . $r)->getNumberFormat()->setFormatCode($familyFormats[$columnID]);
+				}
 			}
 		}
-		
-		// Add last updated date and user for dependants rows (merge if multiple dependants)
-		if ($i) {
-			$sheet->setCellValue('AM' . $row, $lastUpdatedDate)
-				->setCellValue('AN' . $row, $updateUser);
-			$sheet->mergeCells('AM' . $row . ':AM' . ($row + $i - 1));
-			$sheet->mergeCells('AN' . $row . ':AN' . ($row + $i - 1));
-		} else {
-			$sheet->setCellValue('AM' . $row, $lastUpdatedDate)
-				->setCellValue('AN' . $row, $updateUser);
+
+		// Sub registration number per family row: RM-1001-1, RM-1001-2, ...
+		$familyRows = max(1, $i);
+		for ($n = 1; $n <= $familyRows; $n++) {
+			$subRegNos[$row + $n - 1] = !empty($member->memberno) ? $member->memberno . '-' . $n : '';
 		}
 
-		$row += max(1, $i);
+		$familyRowRanges[] = [$row, $familyRows, $member];
+		$row += $familyRows;
 	} else {
 		// Add last updated date and user for non-dependants row
 			$sheet->setCellValue('W' . $row, $lastUpdatedDate)
 				->setCellValue('X' . $row, $updateUser);
+			$familyRowRanges[] = [$row, 1, $member];
 			$row++;
 		}
 			} // end foreach ($members as $member)
@@ -7087,6 +7296,12 @@ class MemberController extends BaseController
 					->getBorders()->getOutline()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN)
 					->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color('FF808080'));
 			}
+		}
+
+		// Sub Reg No, expiry dates and "paid up to" per fund, added after the borders so the
+		// fixed column letters used above stay valid
+		if ($isGeneralExport) {
+			$this->addExtraExportColumns($sheet, $familyRowRanges, $subRegNos, $institutionId, $row - 1);
 		}
 
 		// Generate filename with filter info

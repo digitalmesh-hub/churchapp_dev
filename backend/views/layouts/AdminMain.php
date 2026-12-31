@@ -168,9 +168,10 @@ $assetName = AppAsset::register($this);
                             </ul>
                     </li>
                     <!-- show only when view member list or add/edit member permission enabled -->
-                  <?php if (Yii::$app->user->can('fe083df2-ec49-11e6-b48e-000c2990e707') || Yii::$app->user->can('1092473e-ec4a-11e6-b48e-000c2990e707'))
+                  <?php $canVoterLists = Yii::$app->user->can(\backend\controllers\VoterListController::PRIV_MANAGE_VOTER_LISTS); ?>
+                  <?php if (Yii::$app->user->can('fe083df2-ec49-11e6-b48e-000c2990e707') || Yii::$app->user->can('1092473e-ec4a-11e6-b48e-000c2990e707') || $canVoterLists)
                                { ?>
-                    <li class="<?php if(Yii::$app->controller->id == 'member' && (Yii::$app->controller->action->id == 'index' || Yii::$app->controller->action->id == 'create' || Yii::$app->controller->action->id == 'update' ) ) { echo 'active'; } ?>">
+                    <li class="<?php if((Yii::$app->controller->id == 'member' && (Yii::$app->controller->action->id == 'index' || Yii::$app->controller->action->id == 'create' || Yii::$app->controller->action->id == 'update' )) || Yii::$app->controller->id == 'voter-list' ) { echo 'active'; } ?>">
                        <a href="#" class="dropdown-toggle" data-toggle="dropdown" role="button" aria-expanded="false">Member<span class="caret"></span></a>
                        <ul role="menu" class="dropdown-menu">
                               <?php if (Yii::$app->user->can('fe083df2-ec49-11e6-b48e-000c2990e707')){?>
@@ -183,7 +184,34 @@ $assetName = AppAsset::register($this);
                                 <?php if(Yii::$app->user->can('fe083df2-ec49-11e6-b48e-000c2990e707') && in_array(Yii::$app->user->identity->institution->id,[66,77])){ ?>
                                   <li class ="<?= Yii::$app->controller->id == 'member' && Yii::$app->controller->action->id == 'new-registered-members' ?"active":'' ?>" ><a href="<?=Url::to(['/member/new-registered-members'])?> ">New member request</a></li>
                                 <?php } ?>
+                                <?php if ($canVoterLists) { ?>
+                                  <li class="<?= Yii::$app->controller->id == 'voter-list' ? 'active' : '' ?>"><a href="<?= Url::to(['/voter-list/index']) ?>">Voter Lists</a></li>
+                                <?php } ?>
                             </ul>
+                    </li>
+                    <?php } ?>
+                    <!-- Payments: show when any payments privilege is enabled -->
+                    <?php
+                      $canPayments = Yii::$app->user->can(\backend\controllers\PaymentController::PRIV_MANAGE_PAYMENTS);
+                      $canPaymentReports = Yii::$app->user->can(\backend\controllers\PaymentController::PRIV_PAYMENT_REPORTS);
+                      $canFunds = Yii::$app->user->can(\backend\controllers\PaymentController::PRIV_MANAGE_FUNDS);
+                      if ($canPayments || $canPaymentReports || $canFunds) {
+                        $paymentAction = Yii::$app->controller->id == 'payment' ? Yii::$app->controller->action->id : '';
+                    ?>
+                    <li class="<?= $paymentAction !== '' ? 'active' : '' ?>">
+                       <a href="#" class="dropdown-toggle" data-toggle="dropdown" role="button" aria-expanded="false">Payments<span class="caret"></span></a>
+                       <ul role="menu" class="dropdown-menu">
+                          <?php if ($canPayments) { ?>
+                            <li class="<?= in_array($paymentAction, ['index', 'member']) ? 'active' : '' ?>"><a href="<?= Url::to(['/payment/index']) ?>">Member Payments</a></li>
+                          <?php } ?>
+                          <?php if ($canPaymentReports) { ?>
+                            <li class="<?= $paymentAction == 'register' ? 'active' : '' ?>"><a href="<?= Url::to(['/payment/register']) ?>">Payment Register</a></li>
+                            <li class="<?= $paymentAction == 'dues' ? 'active' : '' ?>"><a href="<?= Url::to(['/payment/dues']) ?>">Dues Report</a></li>
+                          <?php } ?>
+                          <?php if ($canFunds) { ?>
+                            <li class="<?= in_array($paymentAction, ['fund-types', 'fund-type-save']) ? 'active' : '' ?>"><a href="<?= Url::to(['/payment/fund-types']) ?>">Fund Types</a></li>
+                          <?php } ?>
+                       </ul>
                     </li>
                     <?php } ?>
                     <!-- show only when view member list or add/edit member permission enabled -->
