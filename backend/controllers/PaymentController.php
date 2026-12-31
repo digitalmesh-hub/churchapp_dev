@@ -15,6 +15,7 @@ use yii\web\Response;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use PhpOffice\PhpSpreadsheet\Shared\Date;
+use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use common\enums\PaymentFrequency;
 use common\enums\PaymentMode;
 use common\models\extendedmodels\ExtendedFundType;
@@ -188,24 +189,25 @@ class PaymentController extends BaseController
         $sheet->fromArray($headers, null, 'A1');
         $sheet->getStyle('A1:M1')->getFont()->setBold(true);
 
+        // Text typed by people goes in as plain strings: setCellValue() would turn "=..." into a formula
         $r = 2;
         $total = 0;
         foreach ($rows as $row) {
             $frequency = PaymentFrequency::tryFrom($row['frequency']);
             $mode = PaymentMode::tryFrom($row['payment_mode']);
             $sheet->setCellValue('A' . $r, Date::PHPToExcel(strtotime($row['payment_date'])))
-                ->setCellValueExplicit('B' . $r, (string) $row['receipt_no'], \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING)
-                ->setCellValue('C' . $r, $row['memberno'])
-                ->setCellValue('D' . $r, $row['member_name'])
-                ->setCellValue('E' . $r, (string) $row['zone'])
+                ->setCellValueExplicit('B' . $r, (string) $row['receipt_no'], DataType::TYPE_STRING)
+                ->setCellValueExplicit('C' . $r, (string) $row['memberno'], DataType::TYPE_STRING)
+                ->setCellValueExplicit('D' . $r, (string) $row['member_name'], DataType::TYPE_STRING)
+                ->setCellValueExplicit('E' . $r, (string) $row['zone'], DataType::TYPE_STRING)
                 ->setCellValue('F' . $r, $row['fund_code'])
                 ->setCellValue('G' . $r, $frequency ? $frequency->label() : $row['frequency'])
                 ->setCellValue('H' . $r, Date::PHPToExcel(strtotime($row['period_from'])))
                 ->setCellValue('I' . $r, Date::PHPToExcel(strtotime($row['period_to'])))
                 ->setCellValue('J' . $r, (float) $row['amount'])
                 ->setCellValue('K' . $r, $mode ? $mode->label() : $row['payment_mode'])
-                ->setCellValueExplicit('L' . $r, (string) $row['reference_no'], \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING)
-                ->setCellValue('M' . $r, (string) $row['remarks']);
+                ->setCellValueExplicit('L' . $r, (string) $row['reference_no'], DataType::TYPE_STRING)
+                ->setCellValueExplicit('M' . $r, (string) $row['remarks'], DataType::TYPE_STRING);
             $total += (float) $row['amount'];
             $r++;
         }
@@ -318,11 +320,11 @@ class PaymentController extends BaseController
 
         $r = 4;
         foreach ($rows as $row) {
-            $sheet->setCellValue('A' . $r, $row['zone'])
-                ->setCellValue('B' . $r, $row['memberno'])
-                ->setCellValue('C' . $r, $row['hof_name'])
-                ->setCellValue('D' . $r, $row['family_name'])
-                ->setCellValueExplicit('E' . $r, $row['phone'], \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING)
+            $sheet->setCellValueExplicit('A' . $r, (string) $row['zone'], DataType::TYPE_STRING)
+                ->setCellValueExplicit('B' . $r, (string) $row['memberno'], DataType::TYPE_STRING)
+                ->setCellValueExplicit('C' . $r, (string) $row['hof_name'], DataType::TYPE_STRING)
+                ->setCellValueExplicit('D' . $r, (string) $row['family_name'], DataType::TYPE_STRING)
+                ->setCellValueExplicit('E' . $r, $row['phone'], DataType::TYPE_STRING)
                 ->setCellValue('G' . $r, $row['unpaid_count'])
                 ->setCellValue('H' . $r, $row['unpaid_label']);
             if ($row['paid_up_to']) {

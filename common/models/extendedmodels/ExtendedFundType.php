@@ -39,6 +39,15 @@ class ExtendedFundType extends FundType
     }
 
     /**
+     * Fields the fund form may set. The institution, the audit columns and active are set by the code,
+     * never from the post.
+     */
+    public function safeAttributes()
+    {
+        return ['code', 'name', 'default_frequency', 'monthly_rate', 'sort_order', 'required_for_voting'];
+    }
+
+    /**
      * @inheritdoc
      */
     public function attributeLabels()

@@ -10,14 +10,23 @@ use common\models\basemodels\VoterListBatch;
  */
 class ExtendedVoterListBatch extends VoterListBatch
 {
-    /** @return int[] [first serial, last serial] of this batch, or [0, 0] when empty */
-    public function serialRange(): array
+    /**
+     * First and last serial of every batch of a list, in one query.
+     *
+     * @return array<int, int[]> batch id => [first serial, last serial]
+     */
+    public static function serialRanges(int $listId): array
     {
-        $row = ExtendedVoterListEntry::find()
-            ->select(['first' => 'MIN(serial_no)', 'last' => 'MAX(serial_no)'])
-            ->where(['batch_id' => $this->id])
+        $rows = ExtendedVoterListEntry::find()
+            ->select(['batch_id', 'first' => 'MIN(serial_no)', 'last' => 'MAX(serial_no)'])
+            ->where(['voter_list_id' => $listId])
+            ->groupBy('batch_id')
             ->asArray()
-            ->one();
-        return [(int) ($row['first'] ?? 0), (int) ($row['last'] ?? 0)];
+            ->all();
+        $ranges = [];
+        foreach ($rows as $row) {
+            $ranges[(int) $row['batch_id']] = [(int) $row['first'], (int) $row['last']];
+        }
+        return $ranges;
     }
 }

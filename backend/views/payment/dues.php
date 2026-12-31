@@ -24,6 +24,7 @@ foreach (range(1, 12) as $m) {
 }
 $yearOptions = array_combine($years, $years);
 $fundCode = $fund ? $fund->code : '';
+$canRecord = Yii::$app->user->can(\backend\controllers\PaymentController::PRIV_MANAGE_PAYMENTS);
 ?>
 <div class="col-md-12 col-sm-12 pageheader Mtop15">Dues Report</div>
 <div class="col-md-12 col-sm-12 contentbg">
@@ -88,8 +89,7 @@ $fundCode = $fund ? $fund->code : '';
                 'emptyTextOptions' => ['class' => 'pay-muted'],
                 'columns' => [
                     ['label' => 'Zone', 'value' => function ($row) { return $row['zone'] !== '' ? $row['zone'] : '—'; }],
-                    ['label' => 'Membership no.', 'format' => 'raw', 'value' => function ($row) {
-                        $canRecord = Yii::$app->user->can(\backend\controllers\PaymentController::PRIV_MANAGE_PAYMENTS);
+                    ['label' => 'Membership no.', 'format' => 'raw', 'value' => function ($row) use ($canRecord) {
                         return $canRecord ? Html::a(Html::encode($row['memberno']), ['/payment/member', 'id' => $row['memberid']]) : Html::encode($row['memberno']);
                     }],
                     ['label' => 'Head of family', 'value' => function ($row) { return $row['hof_name']; }],

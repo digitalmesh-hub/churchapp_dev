@@ -213,16 +213,26 @@ If the Phase 1 or Phase 2 SQL hasn't been run on a server yet, the export and me
 ```sql
 ALTER TABLE `member`
   ADD COLUMN `member_expiry_date` DATE NULL DEFAULT NULL COMMENT 'Voter lists only' AFTER `member_dob`,
-  ADD COLUMN `spouse_expiry_date` DATE NULL DEFAULT NULL COMMENT 'Voter lists only' AFTER `spouse_dob`;
+  ADD COLUMN `spouse_expiry_date` DATE NULL DEFAULT NULL COMMENT 'Voter lists only' AFTER `spouse_dob`,
+  ALGORITHM=INSTANT;
 ```
+
+How it runs:
+
+- `ALGORITHM=INSTANT`: only the table definition changes. Existing member rows are not rewritten, so it finishes in a moment however many members a server has. Instant adding with `AFTER` needs MariaDB 10.4+ or MySQL 8.0.29+. `member` is InnoDB, `ROW_FORMAT=DYNAMIC` and has no FULLTEXT index, so nothing on the table rules it out (dev runs MariaDB 11.4).
+- No `LOCK` clause: an instant change doesn't block reads or writes, apart from a brief metadata lock. MySQL refuses any `LOCK` other than `DEFAULT` together with `INSTANT`, so leaving it out keeps the statement valid on both MariaDB and MySQL.
+- If a server can't do it instantly (an older version), the statement fails with an error and changes nothing. Then run it with `ALGORITHM=INPLACE, LOCK=NONE` instead: that rebuilds the table online, and reads and writes keep working while it runs.
+- Servers where this SQL has already been run need nothing more: the options change only how the ALTER is applied, not the result.
 
 Checked before adding: every stored procedure that inserts into `member` names its columns, the `member.*` selects return rows to PHP by column name, and the table has no triggers, so the new columns don't affect them.
 
 Rollback:
 
 ```sql
-ALTER TABLE `member` DROP COLUMN `member_expiry_date`, DROP COLUMN `spouse_expiry_date`;
+ALTER TABLE `member` DROP COLUMN `member_expiry_date`, DROP COLUMN `spouse_expiry_date`, ALGORITHM=INSTANT;
 ```
+
+The rollback is instant on the same versions; otherwise use `ALGORITHM=INPLACE, LOCK=NONE` here too.
 
 No new privileges: the dues report uses **View Payment Reports**, and expiry dates are edited by whoever can edit members.
 
@@ -344,6 +354,29 @@ DELETE FROM `auth_item_child` WHERE `child` = '3eda000b-9a8f-42c7-b284-cac82f075
 DELETE FROM `institutionprivilege` WHERE `PrivilegeID` = '3eda000b-9a8f-42c7-b284-cac82f07534b';
 DELETE FROM `auth_item` WHERE `name` = '3eda000b-9a8f-42c7-b284-cac82f07534b';
 DELETE FROM `privilege` WHERE `PrivilegeID` = '3eda000b-9a8f-42c7-b284-cac82f07534b';
+```
+
+## Index for fund and period lookups (after Phase 3)
+
+The dues report, the voter list check and the dues "paid up to" column read one church's lines for one fund and period, across all families. The Phase 1 index `idx_item_coverage` has `memberid` right after `institutionid`, so those queries would scan every payment line of the church as payments build up over the years. This index lets them read only the lines of that fund that end on or after the start of the period.
+
+```sql
+ALTER TABLE `member_payment_item`
+  ADD KEY `idx_item_fund_period` (`institutionid`, `fund_type_id`, `period_to`, `period_from`),
+  ALGORITHM=INPLACE, LOCK=NONE;
+```
+
+- `ALGORITHM=INPLACE`: InnoDB builds the index inside the existing table instead of copying the whole table.
+- `LOCK=NONE`: reads and writes (saving payments, the dues report) keep working while it builds. Only a brief metadata lock is taken at the start and the end.
+- If the server can't honour either option, the statement fails with an error instead of quietly locking the table, so nothing is blocked by surprise. Both options work on MariaDB 10.0+ and MySQL 5.6+; the dev server runs MariaDB 11.4.
+- Adding the index doesn't change any data.
+
+Run it once per server, after the Phase 1 SQL.
+
+Rollback:
+
+```sql
+ALTER TABLE `member_payment_item` DROP KEY `idx_item_fund_period`, ALGORITHM=INPLACE, LOCK=NONE;
 ```
 
 ## Not yet built

@@ -100,8 +100,9 @@ class VoterListController extends BaseController
         $entries = null;
         $counts = ['included' => 0, 'withdrawn' => 0];
         if ($list) {
+            $serials = ExtendedVoterListBatch::serialRanges((int) $list->id);
             foreach (ExtendedVoterListBatch::find()->where(['voter_list_id' => $list->id])->orderBy(['batch_no' => SORT_ASC])->all() as $batch) {
-                $batches[] = ['batch' => $batch, 'serials' => $batch->serialRange()];
+                $batches[] = ['batch' => $batch, 'serials' => $serials[(int) $batch->id] ?? [0, 0]];
             }
             $entries = new ActiveDataProvider([
                 'query' => ExtendedVoterListEntry::find()->where(['voter_list_id' => $list->id])->with('batch')->orderBy(['serial_no' => SORT_ASC]),
@@ -188,18 +189,19 @@ class VoterListController extends BaseController
             $headers = ['Serial no.', 'Name', 'Member / Spouse', 'Membership no.', 'Zone', 'Age on ' . $dateLabel, 'Address', 'Batch', 'Status'];
             $sheet->fromArray($headers, null, 'A4');
             $sheet->getStyle('A4:I4')->getFont()->setBold(true);
+            // Names, addresses and reasons go in as plain strings: setCellValue() would turn "=..." into a formula
             $r = 5;
             foreach ($entries as $e) {
                 $withdrawn = $e->status === ExtendedVoterListEntry::STATUS_WITHDRAWN;
                 $sheet->setCellValue('A' . $r, (int) $e->serial_no)
-                    ->setCellValue('B' . $r, $e->voter_name)
+                    ->setCellValueExplicit('B' . $r, (string) $e->voter_name, DataType::TYPE_STRING)
                     ->setCellValue('C' . $r, $e->personLabel)
                     ->setCellValueExplicit('D' . $r, (string) $e->memberno, DataType::TYPE_STRING)
-                    ->setCellValue('E' . $r, (string) $e->zone_name)
+                    ->setCellValueExplicit('E' . $r, (string) $e->zone_name, DataType::TYPE_STRING)
                     ->setCellValue('F' . $r, $e->age_on_date !== null ? (int) $e->age_on_date : '')
-                    ->setCellValue('G' . $r, (string) $e->address)
+                    ->setCellValueExplicit('G' . $r, (string) $e->address, DataType::TYPE_STRING)
                     ->setCellValue('H' . $r, $e->batch ? (int) $e->batch->batch_no : '')
-                    ->setCellValue('I' . $r, $withdrawn ? 'Withdrawn: ' . $e->withdrawn_reason : 'Included');
+                    ->setCellValueExplicit('I' . $r, $withdrawn ? 'Withdrawn: ' . $e->withdrawn_reason : 'Included', DataType::TYPE_STRING);
                 if ($withdrawn) {
                     $sheet->getStyle('A' . $r . ':I' . $r)->getFont()->setStrikethrough(true)->getColor()->setARGB('FF888888');
                 }
@@ -227,9 +229,9 @@ class VoterListController extends BaseController
         $r = 5;
         foreach ($preview['excluded'] as $p) {
             $sheet->setCellValueExplicit('A' . $r, $p['memberno'], DataType::TYPE_STRING)
-                ->setCellValue('B' . $r, $p['name'])
+                ->setCellValueExplicit('B' . $r, (string) $p['name'], DataType::TYPE_STRING)
                 ->setCellValue('C' . $r, $p['person_label'])
-                ->setCellValue('D' . $r, $p['zone'])
+                ->setCellValueExplicit('D' . $r, (string) $p['zone'], DataType::TYPE_STRING)
                 ->setCellValue('E' . $r, $p['age'] !== null ? $p['age'] : '')
                 ->setCellValue('F' . $r, implode('; ', $p['reasons']));
             $r++;

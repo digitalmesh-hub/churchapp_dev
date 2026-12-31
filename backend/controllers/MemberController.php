@@ -50,6 +50,7 @@ use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
 use PhpOffice\PhpSpreadsheet\Shared\Date;
 use PhpOffice\PhpSpreadsheet\Style\NumberFormat;
+use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 
 /**
  * MemberController implements the CRUD actions for ExtendedMember model.
@@ -4358,55 +4359,81 @@ class MemberController extends BaseController
 		}
 		return $dependantIds;
 	}
-	/*
-    * to conver the date into sql formate
-    */
 	/**
-	 * General members export: adds Member/Spouse Expiry Date (after Member/Spouse Confirmed) and
-	 * "<fund> paid up to" per active fund (after Zone). Columns are inserted right-most first, so
-	 * the fixed letters used by the export stay valid until each insert. Skipped quietly if the
-	 * phase 1/2 payment SQL has not been run yet.
+	 * General members export: adds the columns that are not part of the base layout, all in one pass:
+	 * Sub Reg No after Membership Number (A), Member/Spouse Expiry Date after Member/Spouse Confirmed
+	 * (J, Q) and "<fund> Paid Up To" per active fund after Zone (V). Expiry and paid-up-to columns are
+	 * skipped quietly if the payments phase 1/2 SQL has not been run yet.
 	 *
 	 * @param array $familyRowRanges [first row, row count, member] per family
+	 * @param array $subRegNos       row => sub registration number (empty when dependants are not exported)
 	 */
-	private function addExpiryAndPaidUpToColumns($sheet, array $familyRowRanges, int $institutionId, int $lastRow): void
+	private function addExtraExportColumns($sheet, array $familyRowRanges, array $subRegNos, int $institutionId, int $lastRow): void
 	{
-		$border = function (string $col) use ($sheet, $lastRow) {
-			foreach (range(1, max(1, $lastRow)) as $rowId) {
-				$sheet->getStyle($col . $rowId)
-					->getBorders()->getOutline()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN)
-					->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color('FF808080'));
-			}
-		};
-		// $value: Y-m-d or empty; one value per family, written on every row of that family
-		$writeDates = function (string $col, string $header, callable $value, string $format) use ($sheet, $familyRowRanges, $border) {
-			$sheet->setCellValue($col . '1', $header);
-			foreach ($familyRowRanges as [$start, $count, $member]) {
-				$date = $value($member);
-				for ($r = $start; $r < $start + $count; $r++) {
-					if (!empty($date) && strtotime($date)) {
-						$sheet->setCellValue($col . $r, Date::PHPToExcel(strtotime($date)));
-						$sheet->getStyle($col . $r)->getNumberFormat()->setFormatCode($format);
-					} else {
-						$sheet->setCellValue($col . $r, '');
-						$sheet->getStyle($col . $r)->getNumberFormat()->setFormatCode('General');
-					}
-				}
-			}
-			$sheet->getColumnDimension($col)->setWidth(20);
-			$border($col);
-		};
-
-		// 1. "<fund> paid up to" after Zone (V)
 		$funds = [];
 		$paidUpTo = [];
 		if (Yii::$app->db->getTableSchema('fund_type') !== null) {
 			$funds = \common\models\extendedmodels\ExtendedFundType::forInstitution($institutionId);
-			$paidUpTo = \common\models\extendedmodels\ExtendedMemberPaymentItem::paidUpToMap($institutionId);
+			$paidUpTo = \common\models\extendedmodels\ExtendedMemberPaymentItem::paidUpToMap($institutionId); // one query for the church
+		}
+		$hasExpiry = (new ExtendedMember())->hasAttribute('member_expiry_date');
+
+		// Keys are letters of the base layout: the new columns go in before them
+		$inserts = [];
+		if ($subRegNos) {
+			$inserts['B'] = 1;
+		}
+		if ($hasExpiry) {
+			$inserts['K'] = 1;
+			$inserts['R'] = 1;
 		}
 		if ($funds) {
-			$sheet->insertNewColumnBefore('W', count($funds));
-			$col = 'W';
+			$inserts['W'] = count($funds);
+		}
+		if (!$inserts || $lastRow < 1) {
+			return;
+		}
+		$at = $this->insertColumnsInOnePass($sheet, $inserts, $lastRow);
+
+		$border = ['borders' => ['allBorders' => [
+			'borderStyle' => \PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN,
+			'color' => ['argb' => 'FF808080'],
+		]]];
+		$finish = function (string $col, string $header, ?string $format = null) use ($sheet, $lastRow, $border) {
+			$sheet->setCellValue($col . '1', $header);
+			if ($format !== null && $lastRow > 1) {
+				$sheet->getStyle($col . '2:' . $col . $lastRow)->getNumberFormat()->setFormatCode($format);
+			}
+			$sheet->getStyle($col . '1:' . $col . $lastRow)->applyFromArray($border);
+			$sheet->getColumnDimension($col)->setWidth(20);
+		};
+		// $value: Y-m-d or empty, one per family, written on every row of that family
+		$writeDates = function (string $col, string $header, callable $value, string $format) use ($sheet, $familyRowRanges, $finish) {
+			foreach ($familyRowRanges as [$start, $count, $member]) {
+				$date = $value($member);
+				$time = !empty($date) ? strtotime($date) : false;
+				if ($time) {
+					$excelDate = Date::PHPToExcel($time);
+					for ($r = $start; $r < $start + $count; $r++) {
+						$sheet->setCellValue($col . $r, $excelDate);
+					}
+				}
+			}
+			$finish($col, $header, $format);
+		};
+
+		if ($subRegNos) {
+			foreach ($subRegNos as $rowId => $subRegNo) {
+				$sheet->setCellValueExplicit($at['B'] . $rowId, (string) $subRegNo, \PhpOffice\PhpSpreadsheet\Cell\DataType::TYPE_STRING);
+			}
+			$finish($at['B'], 'Sub Reg No');
+		}
+		if ($hasExpiry) {
+			$writeDates($at['K'], 'Member Expiry Date', function ($member) { return $member->member_expiry_date; }, 'DD-MMM-YYYY');
+			$writeDates($at['R'], 'Spouse Expiry Date', function ($member) { return $member->spouse_expiry_date; }, 'DD-MMM-YYYY');
+		}
+		if ($funds) {
+			$col = $at['W'];
 			foreach ($funds as $fund) {
 				$fundId = (int) $fund->id;
 				$writeDates($col, $fund->code . ' Paid Up To', function ($member) use ($paidUpTo, $fundId) {
@@ -4415,16 +4442,82 @@ class MemberController extends BaseController
 				$col++;
 			}
 		}
-
-		// 2. Spouse Expiry Date after Spouse Confirmed (Q), 3. Member Expiry Date after Member Confirmed (J)
-		if ((new ExtendedMember())->hasAttribute('member_expiry_date')) {
-			$sheet->insertNewColumnBefore('R', 1);
-			$writeDates('R', 'Spouse Expiry Date', function ($member) { return $member->spouse_expiry_date; }, 'DD-MMM-YYYY');
-			$sheet->insertNewColumnBefore('K', 1);
-			$writeDates('K', 'Member Expiry Date', function ($member) { return $member->member_expiry_date; }, 'DD-MMM-YYYY');
-		}
 	}
 
+	/**
+	 * Inserts empty columns in a single pass over the cells. $inserts maps a column letter of the
+	 * sheet as it is now to how many columns go in before it. Each new cell takes the style of the
+	 * cell on its left, as insertNewColumnBefore() does. Only values, styles and column widths move:
+	 * the members export has no formulas, merged cells, links or images. insertNewColumnBefore()
+	 * rewrites the whole sheet on every call (about 1.5 s per call per 1,000 rows); this does it once.
+	 *
+	 * @return array old letter => letter of the first new column inserted before it
+	 */
+	private function insertColumnsInOnePass($sheet, array $inserts, int $lastRow): array
+	{
+		$points = [];
+		foreach ($inserts as $letter => $count) {
+			if ($count > 0) {
+				$points[Coordinate::columnIndexFromString($letter)] = (int) $count;
+			}
+		}
+		if (!$points) {
+			return [];
+		}
+		ksort($points);
+		// How far a column moves: new columns inserted before it (inclusive: also those inserted at its own position)
+		$shiftOf = function (int $col, bool $inclusive) use ($points): int {
+			$shift = 0;
+			foreach ($points as $point => $count) {
+				if ($inclusive ? $point > $col : $point >= $col) {
+					break;
+				}
+				$shift += $count;
+			}
+			return $shift;
+		};
+		$firstPoint = array_key_first($points);
+		$lastCol = Coordinate::columnIndexFromString($sheet->getHighestColumn());
+		$cells = $sheet->getCellCollection();
+
+		// Right to left, so a cell never lands on one that has not moved yet
+		for ($c = $lastCol; $c >= $firstPoint; $c--) {
+			$from = Coordinate::stringFromColumnIndex($c);
+			$to = Coordinate::stringFromColumnIndex($c + $shiftOf($c, true));
+			$sheet->getColumnDimension($to)->setWidth($sheet->getColumnDimension($from)->getWidth());
+			for ($r = 1; $r <= $lastRow; $r++) {
+				if (!$cells->has($from . $r)) {
+					continue;
+				}
+				$cell = $cells->get($from . $r);
+				$value = $cell->getValue();
+				$type = $cell->getDataType();
+				$xf = $cell->getXfIndex();
+				$cells->delete($from . $r);
+				$sheet->getCell($to . $r)->setValueExplicit($value, $type)->setXfIndex($xf);
+			}
+		}
+
+		$at = [];
+		foreach ($points as $point => $count) {
+			$first = $point + $shiftOf($point, false);
+			$left = $first > 1 ? Coordinate::stringFromColumnIndex($first - 1) : null;
+			for ($k = 0; $k < $count; $k++) {
+				$col = Coordinate::stringFromColumnIndex($first + $k);
+				$sheet->getColumnDimension($col)->setWidth(-1);
+				for ($r = 1; $r <= $lastRow; $r++) {
+					$xf = $left !== null && $cells->has($left . $r) ? $cells->get($left . $r)->getXfIndex() : 0;
+					$sheet->getCell($col . $r)->setXfIndex($xf);
+				}
+			}
+			$at[Coordinate::stringFromColumnIndex($point)] = Coordinate::stringFromColumnIndex($first);
+		}
+		return $at;
+	}
+
+	/*
+    * to conver the date into sql formate
+    */
 	protected function sqlDateConversion($date)
 	{
 		return  !empty($date) ? date(yii::$app->params['dateFormat']['sqlDandTFormat'], strtotimeNew($date)) : '';
@@ -7205,25 +7298,10 @@ class MemberController extends BaseController
 			}
 		}
 
-		// Expiry dates and "paid up to" per fund (inserted after the borders, like Sub Reg No below)
+		// Sub Reg No, expiry dates and "paid up to" per fund, added after the borders so the
+		// fixed column letters used above stay valid
 		if ($isGeneralExport) {
-			$this->addExpiryAndPaidUpToColumns($sheet, $familyRowRanges, $institutionId, $row - 1);
-		}
-
-		// Insert "Sub Reg No" right after "Membership Number" (done last so the column
-		// letters used above stay valid; existing cells, widths and styles shift right).
-		if (!empty($subRegNos)) {
-			$sheet->insertNewColumnBefore('B', 1);
-			$sheet->setCellValue('B1', 'Sub Reg No');
-			foreach ($subRegNos as $rowId => $subRegNo) {
-				$sheet->setCellValue('B' . $rowId, $subRegNo);
-			}
-			$sheet->getColumnDimension('B')->setWidth(20);
-			foreach (range(1, ($row - 1)) as $rowId) {
-				$sheet->getStyle('B' . $rowId)
-					->getBorders()->getOutline()->setBorderStyle(\PhpOffice\PhpSpreadsheet\Style\Border::BORDER_THIN)
-					->setColor(new \PhpOffice\PhpSpreadsheet\Style\Color('FF808080'));
-			}
+			$this->addExtraExportColumns($sheet, $familyRowRanges, $subRegNos, $institutionId, $row - 1);
 		}
 
 		// Generate filename with filter info
